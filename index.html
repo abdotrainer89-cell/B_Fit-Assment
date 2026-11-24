@@ -5091,12 +5091,35 @@ renderReportExtras(flags.length > 0, needsMedicalClearance);
         const g = document.getElementById('genderSelect');          // follows the manual choice and the InBody upload
         return g && g.value === 'female' ? 'female' : 'male';
     }
-    function bfPickVoice(gender, lang) {                 // lang: 'en' (default) or 'ar'; gender null = any voice of that language
+    const BF_MALE_BLOCK = /\bmale\b|daniel|arthur|\balex\b|\bfred\b|\bdavid\b|\bmark\b|\bguy\b|\bryan\b|aaron|jorge|diego|maged|tarik|george|james|liam|noah/i;
+    const BF_FEM_TOP = /samantha|victoria|karen|moira|tessa|fiona|serena|\bava\b|nicky|allison|susan|\bzoe\b|aria\b|jenny|sonia|zira|google uk english female/i;
+    const BF_EN_REGION = { 'en-us': 1.5, 'en-gb': 1.2, 'en-au': 1, 'en-ie': 0.8, 'en-ca': 0.8, 'en-nz': 0.8 };
+    function bfNorm(v) { return ((v.name || '') + ' ' + (v.voiceURI || '')).toLowerCase(); }
+    function bfIsFemaleEn(v) {                           // English only, never a male-named / male-coded voice, must be positively identified as female
+        if (!v || !/^en([-_]|$)/i.test(v.lang || '')) return false;
+        const t = bfNorm(v);
+        if (BF_MALE_BLOCK.test(t) || BF_MALE_NAMES.test(t) || bfVoiceGender(v) === 'male') return false;
+        return bfVoiceGender(v) === 'female' || /\bfemale\b/.test(t) || BF_FEM_TOP.test(t) || /google us english/.test(t);
+    }
+    function bfFemScore(v) {
+        const t = bfNorm(v), reg = String(v.lang || '').toLowerCase().replace('_', '-');
+        let sc = /samantha/.test(t) ? 9 : BF_FEM_TOP.test(t) ? 8 : /\bfemale\b/.test(t) ? 6 : /google us english/.test(t) ? 5 : 4;
+        sc += BF_EN_REGION[reg] || 0.3;
+        if (v.localService) sc += 0.5;
+        if (/premium|enhanced|natural|neural|online/.test(t)) sc += 1;
+        return sc;
+    }
+    function bfPickVoice(gender, lang) {                 // lang: 'en' (default) or 'ar'; returns null (never a guess) when no voice of that gender is identified
         lang = lang || 'en';
-        const all = (window.speechSynthesis.getVoices() || []).filter(function (v) { return new RegExp('^' + lang + '([-_]|$)', 'i').test(v.lang || ''); });
+        const all = (window.speechSynthesis.getVoices() || []);
+        if (gender === 'female' && lang === 'en') {
+            const f = all.filter(bfIsFemaleEn).sort(function (p, q) { return bfFemScore(q) - bfFemScore(p); });
+            return f[0] || null;
+        }
+        const inLang = all.filter(function (v) { return new RegExp('^' + lang + '([-_]|$)', 'i').test(v.lang || ''); });
         const pref = lang === 'ar' ? /^ar[-_]SA$/i : /^en[-_]US$/i;
         const rank = function (v) { return (pref.test(v.lang) ? 0 : 2) + (v.localService ? 0 : 1); };   // preferred region first, offline voices first
-        const match = all.filter(function (v) { return !gender || bfVoiceGender(v) === gender; }).sort(function (p, q) { return rank(p) - rank(q); });
+        const match = inLang.filter(function (v) { return !gender || bfVoiceGender(v) === gender; }).sort(function (p, q) { return rank(p) - rank(q); });
         return match[0] || null;
     }
     if ('speechSynthesis' in window) {
@@ -5169,13 +5192,8 @@ renderReportExtras(flags.length > 0, needsMedicalClearance);
     function bfVoiceReset() { bfVoiceCache = {}; bfVoiceExact = {}; }
     function bfVoiceFor(gender, lang) {
         lang = lang || 'en'; const k = gender + '|' + lang;
-        if (!bfVoiceCache[k]) {
-            let v = bfPickVoice(gender, lang);
-            bfVoiceExact[k] = !!v;
-            if (!v && lang === 'ar') v = bfPickVoice(null, 'ar');
-            bfVoiceCache[k] = v;
-        }
-        return bfVoiceCache[k];
+        if (!bfVoiceCache[k]) { const v = bfPickVoice(gender, lang); if (v) { bfVoiceCache[k] = v; bfVoiceExact[k] = true; } }
+        return bfVoiceCache[k] || null;
     }
     function bfLbl(k) {                                          // button labels follow the client's gender too
         return k === 'start' ? '▶ ' + (bfClientGender() === 'female' ? 'ابدئي' : 'ابدأ') + ' <small>Start</small>' : '■ إيقاف <small>Stop</small>';
@@ -5185,37 +5203,66 @@ renderReportExtras(flags.length > 0, needsMedicalClearance);
     }
     function bfWarmTts() {
         try {
-            if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return;
-            const g = bfClientGender(), u = new SpeechSynthesisUtterance('ready');
-            u.volume = 0; u.rate = 2;
-            const v = bfVoiceFor(g);
-            if (v) { u.voice = v; u.lang = v.lang; }
+            if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined' || bfClientGender() !== 'female') return;
+            const v = bfVoiceFor('female', 'en'); if (!v) return;
+            const u = new SpeechSynthesisUtterance('ready'); u.volume = 0; u.rate = 2; u.voice = v; u.lang = v.lang;
             window.speechSynthesis.speak(u);
         } catch (e) { /* optional */ }
     }
     try { window.speechSynthesis.addEventListener('voiceschanged', function () { bfVoiceReset(); bfWarmTts(); }); } catch (e) { /* optional */ }
     ['pointerdown', 'touchstart', 'click'].forEach(function (ev) { document.addEventListener(ev, function () { setTimeout(bfWarmTts, 0); }, { once: true, passive: true }); });
-    document.getElementById('genderSelect').addEventListener('change', function () { bfVoiceReset(); setTimeout(bfWarmTts, 120); });
+    let bfSpeakSeq = 0, bfLastGender = null;
+    function bfHaltAll() {                                       // no stale cue, no clip and no synthesis of the previous gender may keep playing
+        bfSpeakSeq++;
+        try { if ('speechSynthesis' in window) { window.speechSynthesis.cancel(); } } catch (e) { /* optional */ }
+        bfClipStop();
+    }
+    document.getElementById('genderSelect').addEventListener('change', function () { bfHaltAll(); bfVoiceReset(); bfLastGender = bfClientGender(); setTimeout(bfWarmTts, 120); });
+    function bfUtter(ss, u, busy) { if (busy) setTimeout(function () { ss.speak(u); }, 70); else ss.speak(u); }
+    function bfSpeakMale(text) {                                 // custom male coach clip -> identified male device voice -> silence. Never a female / unidentified voice.
+        if (bfPlayClip('male', text)) { try { window.speechSynthesis.cancel(); } catch (e) { /* optional */ } return true; }
+        bfClipStop();
+        if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return false;
+        const ss = window.speechSynthesis, busy = ss.speaking || ss.pending;
+        const say = BF_SAY.male[text], arV = say ? bfVoiceFor('male', 'ar') : null, v = arV || bfVoiceFor('male', 'en');
+        if (!v) return false;
+        if (busy) ss.cancel();
+        try { if (ss.paused) ss.resume(); } catch (e) { /* optional */ }
+        const u = new SpeechSynthesisUtterance(arV ? say : text);
+        u.voice = v; u.lang = v.lang; u.rate = arV ? 0.92 : 0.85; u.volume = 1; u.pitch = 1;
+        bfUtter(ss, u, busy); return true;
+    }
+    function bfSpeakFemale(text, seq) {                          // English female voice only (no Arabic, no male clips, no male voice). No female English voice on the device -> silent.
+        bfClipStop();                                            // male coach audio must never overlap a female cue
+        if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return false;
+        const ss = window.speechSynthesis;
+        if (bfPlayClip('female', text)) { try { ss.cancel(); } catch (e) { /* optional */ } return true; }   // recorded female clip, if one is ever added
+        const go = function () {
+            if (seq !== bfSpeakSeq || bfClientGender() !== 'female') return;        // stale cue (step or gender changed meanwhile)
+            const v = bfVoiceFor('female', 'en'); if (!v) return;
+            const busy = ss.speaking || ss.pending;
+            if (busy) ss.cancel();
+            try { if (ss.paused) ss.resume(); } catch (e) { /* iOS Safari can stay paused */ }
+            const u = new SpeechSynthesisUtterance(text);
+            u.voice = v; u.lang = v.lang; u.rate = 0.85; u.volume = 1; u.pitch = 1;
+            bfUtter(ss, u, busy);
+        };
+        if ((ss.getVoices() || []).length) { if (!bfVoiceFor('female', 'en')) return false; go(); return true; }
+        let n = 0;                                               // voice list still empty (iOS / Android / Windows load it lazily): poll every 120 ms for ~1.5 s
+        const done = function () { go(); };
+        const iv = setInterval(function () {
+            if (seq !== bfSpeakSeq) { clearInterval(iv); return; }
+            n++; if ((ss.getVoices() || []).length || n >= 13) { clearInterval(iv); done(); }
+        }, 120);
+        try { ss.addEventListener('voiceschanged', function once() { ss.removeEventListener('voiceschanged', once); if (seq === bfSpeakSeq && (ss.getVoices() || []).length) { clearInterval(iv); done(); } }); } catch (e) { /* optional */ }
+        return true;
+    }
     function bfSpeak(text) {
         try {
             const gender = bfClientGender();
-            if (bfPlayClip(gender, text)) { try { window.speechSynthesis.cancel(); } catch (e) { /* optional */ } return true; }   // recorded clip -> identical voice on every device
-            bfClipStop();
-            if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return false;
-            const ss = window.speechSynthesis;
-            const busy = ss.speaking || ss.pending;
-            if (busy) ss.cancel();                                 // stop previous speech only when something is playing (cancel + speak back to back drops the first word)
-            try { if (ss.paused) ss.resume(); } catch (e) { /* optional */ }
-            const say = BF_SAY[gender] && BF_SAY[gender][text], arV = say ? bfVoiceFor(gender, 'ar') : null;
-            const lang = arV ? 'ar' : 'en';
-            const u = new SpeechSynthesisUtterance(arV ? say : text);
-            u.lang = arV ? 'ar-SA' : 'en-US';
-            u.rate = arV ? 0.92 : 0.85; u.volume = 1;              // slightly slower, calmer delivery
-            const v = arV || bfVoiceFor(gender, 'en');
-            if (v) { u.voice = v; u.lang = v.lang; u.pitch = bfVoiceExact[gender + '|' + lang] === false ? (gender === 'female' ? 1.12 : 0.9) : 1; }   // lang copied exactly from the voice (Android: 'en_US')
-            else { u.pitch = gender === 'female' ? 1.15 : 0.65; }   // no voice identifiable on this device: pitch shift so a male client never hears a female-sounding voice
-            if (busy) setTimeout(function () { ss.speak(u); }, 70); else ss.speak(u);
-            return true;
+            if (gender !== bfLastGender) { bfHaltAll(); bfLastGender = gender; }   // gender switched without the change event (InBody upload etc.)
+            const seq = ++bfSpeakSeq;
+            return gender === 'female' ? bfSpeakFemale(text, seq) : bfSpeakMale(text);
         } catch (e) { return false; /* speech is optional */ }
     }
     // Diagnostic (invisible unless used): open the page with #voices at the end of the link to list the voices installed on this device.
